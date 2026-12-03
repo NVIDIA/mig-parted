@@ -19,6 +19,7 @@ package reconfigure
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -38,6 +39,7 @@ import (
 )
 
 const (
+	migManagerBootAnnotation       = "nvidia.com/mig-manager.boot-id"
 	migConfigStateLabel            = "nvidia.com/mig.config.state"
 	devicePluginDeployLabel        = "nvidia.com/gpu.deploy.device-plugin"
 	gpuFeatureDiscoveryDeployLabel = "nvidia.com/gpu.deploy.gpu-feature-discovery"
@@ -49,6 +51,9 @@ const (
 	migStateSuccess = "success"
 	migStateFailed  = "failed"
 )
+
+// ErrPublishSuccess indicates the layout was verified but its readiness could not be recorded.
+var ErrPublishSuccess = errors.New("publishing MIG configuration success")
 
 var (
 	NoRestartHostSystemdServicesOnExit = false
@@ -150,8 +155,7 @@ func (r *Reconfigure) Run() error {
 
 	if r.isConfigAlreadyApplied() {
 		log.Info("Selected MIG config is already applied")
-		_ = r.setState(migStateSuccess)
-		return nil
+		return r.setState(migStateSuccess)
 	}
 
 	if err := r.persistConfigIfNeeded(); err != nil {
@@ -591,6 +595,25 @@ func (r *Reconfigure) setState(state string) error {
 	}
 
 	log.Infof("Changing the '%s' node label to '%s'\n", migConfigStateLabel, state)
+	if state == migStateSuccess {
+		// The previous boot's success can survive the MIG instances. Publish both fields atomically.
+		data, err := os.ReadFile(filepath.Join(r.opts.HostRootMount, "/proc/sys/kernel/random/boot_id"))
+		if err != nil {
+			return fmt.Errorf("%w: reading host boot ID: %w", ErrPublishSuccess, err)
+		}
+		bootID := strings.TrimSpace(string(data))
+		if bootID == "" {
+			return fmt.Errorf("%w: empty host boot ID", ErrPublishSuccess)
+		}
+		err = r.patchNodeMetadata(map[string]map[string]string{
+			"labels":      {migConfigStateLabel: state},
+			"annotations": {migManagerBootAnnotation: bootID},
+		})
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrPublishSuccess, err)
+		}
+		return nil
+	}
 	if err := r.setNodeLabel(migConfigStateLabel, state); err != nil {
 		log.Infof("Unable to set '%s' to '%s'\n", migConfigStateLabel, state)
 		log.Infof("Exiting with incorrect value in '%s'\n", migConfigStateLabel)
@@ -618,11 +641,11 @@ func (r *Reconfigure) setNodeLabel(key, value string) error {
 }
 
 func (r *Reconfigure) setNodeLabels(labels map[string]string) error {
-	patchData, err := json.Marshal(map[string]interface{}{
-		"metadata": map[string]interface{}{
-			"labels": labels,
-		},
-	})
+	return r.patchNodeMetadata(map[string]map[string]string{"labels": labels})
+}
+
+func (r *Reconfigure) patchNodeMetadata(metadata map[string]map[string]string) error {
+	patchData, err := json.Marshal(map[string]any{"metadata": metadata})
 	if err != nil {
 		return fmt.Errorf("failed to marshal patch data: %w", err)
 	}
