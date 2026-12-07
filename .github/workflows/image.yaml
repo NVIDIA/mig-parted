@@ -37,6 +37,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         name: Check out code
+        # go build stamps the module version from git tags; without them the binaries report v0.0.0.
+        with:
+          fetch-tags: true
+          fetch-depth: 0
+          filter: blob:none
       - name: Calculate build vars
         id: vars
         run: |
