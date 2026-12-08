@@ -438,6 +438,10 @@ func start(ctx context.Context, c *cli.Command) error {
 		value := migConfig.Get()
 		log.Infof("Updating to MIG config: %s", value)
 		err := migReconfigure(ctx, value, clientset, driverLibraryPath, nvidiaSMIPath)
+		if errors.Is(err, reconfigure.ErrPublishSuccess) {
+			// Restart and recheck the layout even if the requested label never changes.
+			return err
+		}
 		if err != nil {
 			log.Errorf("Error: %s", err)
 			continue
