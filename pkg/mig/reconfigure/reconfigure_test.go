@@ -18,8 +18,16 @@ package reconfigure
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/stretchr/testify/require"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 )
 
 func TestNewDoesNotConnectSystemd(t *testing.T) {
@@ -109,6 +117,69 @@ func TestMaybeSetTrue(t *testing.T) {
 			if result != tt.expected {
 				t.Errorf("maybeSetTrue(%s) = %s, want %s", tt.input, result, tt.expected)
 			}
+		})
+	}
+}
+
+func TestPublishMIGConfigState(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		state            string
+		bootID           string
+		failPatch        bool
+		wantPublishError bool
+	}{
+		{name: "verified layout", state: migStateSuccess, bootID: "current-boot\n"},
+		{name: "failed apply", state: migStateFailed},
+		{name: "missing boot ID", state: migStateSuccess, wantPublishError: true},
+		{name: "empty boot ID", state: migStateSuccess, bootID: "\n", wantPublishError: true},
+		{name: "success patch rejected", state: migStateSuccess, bootID: "current-boot", failPatch: true, wantPublishError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			if tc.bootID != "" {
+				dir := filepath.Join(root, "proc/sys/kernel/random")
+				require.NoError(t, os.MkdirAll(dir, 0755))
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "boot_id"), []byte(tc.bootID), 0600))
+			}
+			var patches []map[string]map[string]string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				var patch struct{ Metadata map[string]map[string]string }
+				if err := json.NewDecoder(req.Body).Decode(&patch); err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				patches = append(patches, patch.Metadata)
+				if tc.failPatch && patch.Metadata["labels"][migConfigStateLabel] == migStateSuccess {
+					http.Error(w, "forbidden", http.StatusForbidden)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"kind":"Node","apiVersion":"v1"}`))
+			}))
+			defer server.Close()
+			client, err := kubernetes.NewForConfig(&rest.Config{Host: server.URL})
+			require.NoError(t, err)
+			r, err := New(t.Context(), client, nil, &Options{NodeName: "worker", HostRootMount: root})
+			require.NoError(t, err)
+			err = r.setState(tc.state)
+			if tc.wantPublishError {
+				require.ErrorIs(t, err, ErrPublishSuccess)
+			} else {
+				require.NoError(t, err)
+			}
+			// Client deploy labels can be restored first. The state and boot ID must be published together.
+			if tc.wantPublishError && !tc.failPatch {
+				require.Len(t, patches, 1)
+				require.NotContains(t, patches[0]["labels"], migConfigStateLabel)
+				return
+			}
+			require.Len(t, patches, 2)
+			want := map[string]map[string]string{"labels": {migConfigStateLabel: tc.state}}
+			if tc.state == migStateSuccess {
+				want["annotations"] = map[string]string{migManagerBootAnnotation: "current-boot"}
+			}
+			require.Equal(t, want, patches[1])
 		})
 	}
 }
