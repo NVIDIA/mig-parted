@@ -3,7 +3,7 @@ module devel
 go 1.26.0
 
 require (
-	github.com/NVIDIA/nvidia-container-toolkit v1.20.1-0.20261214191505-7b842d1e4deb
+	github.com/NVIDIA/nvidia-container-toolkit v1.20.3
 	github.com/google/go-licenses/v2 v2.0.1
 	github.com/matryer/moq v0.8.1
 )
@@ -22,7 +22,7 @@ require (
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/moby/sys/devices v0.1.1 // indirect
-	github.com/moby/sys/mountinfo v0.7.3 // indirect
+	github.com/moby/sys/mountinfo v0.7.4 // indirect
 	github.com/moby/sys/reexec v0.1.0 // indirect
 	github.com/moby/sys/symlink v0.3.0 // indirect
 	github.com/opencontainers/cgroups v0.1.2 // indirect
@@ -46,6 +46,6 @@ require (
 	golang.org/x/text v0.44.0 // indirect
 	golang.org/x/tools v0.52.0 // indirect
 	k8s.io/klog/v2 v2.90.1 // indirect
-	tags.cncf.io/container-device-interface v1.1.1 // indirect
+	tags.cncf.io/container-device-interface v1.1.2 // indirect
 	tags.cncf.io/container-device-interface/specs-go v1.1.1 // indirect
 )
