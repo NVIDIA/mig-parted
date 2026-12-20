@@ -3,7 +3,7 @@ module devel
 go 1.26.0
 
 require (
-	github.com/NVIDIA/nvidia-container-toolkit v1.20.1-0.20261216232550-ff29e97a55e6
+	github.com/NVIDIA/nvidia-container-toolkit v1.20.3
 	github.com/google/go-licenses/v2 v2.0.1
 	github.com/matryer/moq v0.8.1
 )
