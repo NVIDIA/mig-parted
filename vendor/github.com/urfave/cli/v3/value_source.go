@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"strconv"
 	"strings"
 )
 
@@ -240,7 +241,8 @@ func (mvs *mapValueSource) GoString() string {
 
 func (mvs *mapValueSource) Lookup() (string, bool) {
 	v, ok := mvs.ms.Lookup(mvs.key)
-	if !ok {
+	// A key without a value, such as "port:" in YAML, has nothing to parse.
+	if !ok || v == nil {
 		return "", false
 	}
 
@@ -257,6 +259,15 @@ func (mvs *mapValueSource) Lookup() (string, bool) {
 				return slPfx() + string(b), true
 			}
 		}
+	}
+
+	// encoding/json decodes numbers as float64; %+v would print 1000000 as
+	// "1e+06", which integer flags cannot parse.
+	switch f := v.(type) {
+	case float64:
+		return strconv.FormatFloat(f, 'f', -1, 64), true
+	case float32:
+		return strconv.FormatFloat(float64(f), 'f', -1, 32), true
 	}
 
 	return fmt.Sprintf("%+v", v), true
