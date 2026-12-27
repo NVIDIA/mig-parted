@@ -2,7 +2,10 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"math"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,6 +24,27 @@ const (
 var slPfx = sync.OnceValue(func() string {
 	return fmt.Sprintf("sl:::%d:::", time.Now().UTC().UnixNano())
 })
+
+// marshalList is json.Marshal for a slice or array. JSON has no number for NaN
+// or an infinity, so those elements are written as strings, which SliceBase.Set
+// passes to the flag's own parser.
+func marshalList(list any) ([]byte, error) {
+	b, err := json.Marshal(list)
+	if err == nil {
+		return b, nil
+	}
+	rv := reflect.ValueOf(list)
+	elems := make([]any, rv.Len())
+	for i := range elems {
+		elems[i] = rv.Index(i).Interface()
+		if ev := reflect.ValueOf(elems[i]); ev.CanFloat() {
+			if f := ev.Float(); math.IsNaN(f) || math.IsInf(f, 0) {
+				elems[i] = fmt.Sprint(f)
+			}
+		}
+	}
+	return json.Marshal(elems)
+}
 
 // serializedListElements splits the JSON array `SliceBase.Serialize` writes
 // into one token per element, keeping each token in its JSON form. It scans
@@ -95,6 +119,30 @@ func listTokenText(tok string) string {
 	return text
 }
 
+// scalarSourceText gives scalar flags the comma-joined text of a list
+// from a map or struct source, without the internal serialization prefix.
+func scalarSourceText(val string) string {
+	s, ok := strings.CutPrefix(val, slPfx())
+	if !ok {
+		return val
+	}
+	elems, err := serializedListElements(s)
+	if err != nil {
+		return val
+	}
+	for i, tok := range elems {
+		elems[i] = listTokenText(tok)
+	}
+	return strings.Join(elems, defaultSliceFlagSeparator)
+}
+
+const (
+	completionCommandName = "completion"
+
+	// This flag is supposed to only be used by the completion script itself to generate completions on the fly.
+	completionFlag = "--generate-shell-completion"
+)
+
 // GenerateShellCompletionFlag enables shell completion
 var GenerateShellCompletionFlag Flag = &BoolFlag{
 	Name:   "generate-shell-completion",
@@ -150,7 +198,7 @@ func (f FlagsByName) Len() int {
 }
 
 func (f FlagsByName) Less(i, j int) bool {
-	return lexicographicLess(f[i].Names()[0], f[j].Names()[0])
+	return lexicographicLess(firstName(f[i]), firstName(f[j]))
 }
 
 func (f FlagsByName) Swap(i, j int) {
@@ -326,6 +374,15 @@ func stripV1Name(part string) string {
 		return part[:i]
 	}
 	return part
+}
+
+// firstName returns the first name of fl, or an empty string for a custom flag
+// without names.
+func firstName(fl Flag) string {
+	if names := fl.Names(); len(names) > 0 {
+		return names[0]
+	}
+	return ""
 }
 
 func hasFlag(flags []Flag, fl Flag) bool {

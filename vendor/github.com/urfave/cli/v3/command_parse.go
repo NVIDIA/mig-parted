@@ -23,9 +23,7 @@ func flagFromError(err error) (string, error) {
 	return trimmed, nil
 }
 
-func (cmd *Command) parseFlags(args Args, resolveFirstCommand func(string) *Command) (Args, error) {
-	tracef("parsing flags from arguments %[1]q (cmd=%[2]q)", args, cmd.Name)
-
+func (cmd *Command) initAppliedFlags() {
 	cmd.setFlags = map[Flag]struct{}{}
 	cmd.appliedFlags = cmd.allFlags()
 
@@ -38,39 +36,21 @@ func (cmd *Command) parseFlags(args Args, resolveFirstCommand func(string) *Comm
 		)
 
 		for _, fl := range pCmd.allFlags() {
-			flNames := fl.Names()
-
-			pfl, ok := fl.(LocalFlag)
-			if !ok || pfl.IsLocal() {
-				tracef("skipping non-persistent flag %[1]q (cmd=%[2]q)", flNames, cmd.Name)
+			if !cmd.inherits(fl) {
+				tracef("not applying flag=%[1]q pCmd=%[2]q (cmd=%[3]q)", fl.Names(), pCmd.Name, cmd.Name)
 				continue
 			}
 
-			tracef(
-				"checking for applying persistent flag=%[1]q pCmd=%[2]q (cmd=%[3]q)",
-				flNames, pCmd.Name, cmd.Name,
-			)
-
-			applyPersistentFlag := true
-
-			for _, name := range flNames {
-				if cmd.lFlag(name) != nil {
-					applyPersistentFlag = false
-					break
-				}
-			}
-
-			if !applyPersistentFlag {
-				tracef("not applying as persistent flag=%[1]q (cmd=%[2]q)", flNames, cmd.Name)
-				continue
-			}
-
-			tracef("applying as persistent flag=%[1]q (cmd=%[2]q)", flNames, cmd.Name)
-
-			tracef("appending to applied flags flag=%[1]q (cmd=%[2]q)", flNames, cmd.Name)
+			tracef("applying as persistent flag=%[1]q (cmd=%[2]q)", fl.Names(), cmd.Name)
 			cmd.appliedFlags = append(cmd.appliedFlags, fl)
 		}
 	}
+}
+
+func (cmd *Command) parseFlags(args Args, resolveFirstCommand func(string) (*Command, error)) (Args, error) {
+	tracef("parsing flags from arguments %[1]q (cmd=%[2]q)", args, cmd.Name)
+
+	cmd.initAppliedFlags()
 
 	tracef("parsing flags iteratively tail=%[1]q (cmd=%[2]q)", args.Tail(), cmd.Name)
 	defer tracef("done parsing flags (cmd=%[1]q)", cmd.Name)
@@ -103,12 +83,10 @@ func (cmd *Command) parseFlags(args Args, resolveFirstCommand func(string) *Comm
 			hasDefault := cmd.DefaultCommand != "" && cmd.Command(cmd.DefaultCommand) != nil
 			subCmdNext := false
 			if len(posArgs) == 0 && len(rargs) > 1 {
-				// resolve the name the way the dispatch in run does
-				name := rargs[1]
-				if cmd.SuggestCommandFunc != nil && name != "--" {
-					name = cmd.SuggestCommandFunc(cmd.Commands, name)
-				}
-				subCmdNext = cmd.Command(name) != nil
+				// resolve the name the way the dispatch in run does, which
+				// also reports an ambiguous prefix
+				subCmd, err := cmd.findCommand(rargs[1])
+				subCmdNext = subCmd != nil || err != nil
 			}
 			if cmd.Root().shellCompletion || (hasDefault && !subCmdNext) {
 				posArgs = append(posArgs, firstArg)
@@ -122,12 +100,10 @@ func (cmd *Command) parseFlags(args Args, resolveFirstCommand func(string) *Comm
 			// positional argument probably
 			tracef("rearrange-3 (cmd=%[1]q) check %[2]q", cmd.Name, firstArg)
 
-			// Let the selected child parse the flags after its name or
-			// abbreviation. Only the exact first positional argument can
-			// select a command (see run), so a later argument that happens
-			// to be a command name must not stop flag parsing.
-			if len(posArgs) == 0 && (cmd.Command(rargs[0]) != nil ||
-				(len(rargs) > 1 && cmd.matchesCommandPrefix(rargs[0], resolveFirstCommand))) {
+			// Only the exact first positional argument can select a command
+			// (see run), so a later argument that happens to be a command
+			// name must not stop flag parsing.
+			if len(posArgs) == 0 && cmd.selectsCommand(rargs, resolveFirstCommand) {
 				posArgs = append(posArgs, rargs...)
 				return &stringSliceArgs{posArgs}, nil
 			}
@@ -151,14 +127,21 @@ func (cmd *Command) parseFlags(args Args, resolveFirstCommand func(string) *Comm
 			numMinuses++
 			shortOptionHandling = false
 		} else if firstRune, _ := utf8.DecodeRuneInString(firstArg[1:]); !unicode.IsLetter(firstRune) &&
-			!cmd.startsWithAppliedFlag(firstArg[1:], firstRune, shortOptionHandling) {
+			!startsWithFlag(cmd.appliedFlags, firstArg[1:], firstRune, shortOptionHandling) {
 			// this is not a flag, e.g. a negative number
-			tracef("parseFlags not a unicode letter. Stop parsing")
-			posArgs = append(posArgs, rargs...)
-			return &stringSliceArgs{posArgs}, nil
+			tracef("parseFlags not a unicode letter, so not a flag (cmd=%[1]q) %[2]q", cmd.Name, firstArg)
+			// It can be a flag of the default command, or the name of a
+			// command: they parse the rest.
+			if cmd.defaultCommandHasFlag(firstArg[1:], firstRune) ||
+				(len(posArgs) == 0 && cmd.selectsCommand(rargs, resolveFirstCommand)) {
+				posArgs = append(posArgs, rargs...)
+				return &stringSliceArgs{posArgs}, nil
+			}
+			posArgs = append(posArgs, rargs[0])
+			continue
 		}
 
-		tracef("parseFlags (shortOptionHandling=%[1]q)", shortOptionHandling)
+		tracef("parseFlags (shortOptionHandling=%[1]v)", shortOptionHandling)
 
 		flagName := firstArg[numMinuses:]
 		flagVal := ""
@@ -304,7 +287,13 @@ func (cmd *Command) parseFlags(args Args, resolveFirstCommand func(string) *Comm
 	return &stringSliceArgs{posArgs}, nil
 }
 
-func (cmd *Command) matchesCommandPrefix(arg string, resolve func(string) *Command) bool {
+// selectsCommand reports whether args starts with the name or abbreviation of a
+// child command, which then parses the flags after it.
+func (cmd *Command) selectsCommand(args []string, resolve func(string) (*Command, error)) bool {
+	return cmd.Command(args[0]) != nil || (len(args) > 1 && cmd.matchesCommandPrefix(args[0], resolve))
+}
+
+func (cmd *Command) matchesCommandPrefix(arg string, resolve func(string) (*Command, error)) bool {
 	if !cmd.PrefixMatchCommands || cmd.Root().shellCompletion {
 		return false
 	}
@@ -328,17 +317,29 @@ func (cmd *Command) matchesCommandPrefix(arg string, resolve func(string) *Comma
 	if cmd.checkHelp() || (cmd.parent == nil && !cmd.HideVersion && checkVersion(cmd)) {
 		return false
 	}
-	child := resolve(arg)
-	return child != nil && hasPrefix(child)
+	// The flags after an ambiguous prefix are not for this command either.
+	// Leave them alone, so that the dispatch in run reports the prefix.
+	child, err := resolve(arg)
+	return err != nil || (child != nil && hasPrefix(child))
 }
 
-// startsWithAppliedFlag reports whether a single-dash argument, given without
-// its dash, names a flag even though it does not start with a letter, as
+// defaultCommandHasFlag reports whether a single-dash argument, given without
+// its dash, names a flag of the default command. See startsWithFlag.
+func (cmd *Command) defaultCommandHasFlag(arg string, firstRune rune) bool {
+	if cmd.DefaultCommand == "" {
+		return false
+	}
+	dc := cmd.Command(cmd.DefaultCommand)
+	return dc != nil && startsWithFlag(dc.allFlags(), arg, firstRune, dc.useShortOptionHandling())
+}
+
+// startsWithFlag reports whether a single-dash argument, given without its
+// dash, names one of the flags even though it does not start with a letter, as
 // "-4" does when a flag is named "4". With short option handling, a group
 // such as "-46" names a flag when its first flag does.
-func (cmd *Command) startsWithAppliedFlag(arg string, firstRune rune, shortOptionHandling bool) bool {
+func startsWithFlag(flags []Flag, arg string, firstRune rune, shortOptionHandling bool) bool {
 	name, _, _ := strings.Cut(arg, "=")
-	for _, f := range cmd.appliedFlags {
+	for _, f := range flags {
 		names := f.Names()
 		if slices.Contains(names, name) ||
 			(shortOptionHandling && slices.Contains(names, string(firstRune))) {
