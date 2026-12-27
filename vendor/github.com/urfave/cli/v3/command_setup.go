@@ -20,7 +20,7 @@ func (cmd *Command) setupDefaults(osArgs []string) {
 	isRoot := cmd.parent == nil
 	tracef("isRoot? %[1]v (cmd=%[2]q)", isRoot, cmd.Name)
 
-	if cmd.ShellComplete == nil {
+	if completionSupported && cmd.ShellComplete == nil {
 		tracef("setting default ShellComplete (cmd=%[1]q)", cmd.Name)
 		cmd.ShellComplete = DefaultCompleteWithFlags
 	}
@@ -34,6 +34,13 @@ func (cmd *Command) setupDefaults(osArgs []string) {
 	if cmd.Usage == "" && isRoot {
 		tracef("setting default Usage (cmd=%[1]q)", cmd.Name)
 		cmd.Usage = "A new cli application"
+	}
+
+	// The completion command that ConfigureShellCompletionCommand adds prints
+	// a script which asks this program for completions, so it enables them.
+	if isRoot && cmd.ConfigureShellCompletionCommand != nil {
+		tracef("setting EnableShellCompletion=true due to ConfigureShellCompletionCommand (cmd=%[1]q)", cmd.Name)
+		cmd.EnableShellCompletion = true
 	}
 
 	if cmd.Version == "" {
@@ -101,19 +108,21 @@ func (cmd *Command) setupDefaults(osArgs []string) {
 	if !cmd.HideVersion && isRoot {
 		tracef("appending version flag (cmd=%[1]q)", cmd.Name)
 		if !cmd.globaVersionFlagAdded {
+			taken := flagNameSet{}
+			taken.addFlags(cmd.allFlags())
 			var localVersionFlag Flag
 			if globalVersionFlag, ok := VersionFlag.(*BoolFlag); ok {
 				flag := *globalVersionFlag
 				// Drop any alias a user flag already claims (e.g. -v
 				// for --verbose) so the user flag wins but --version
 				// still works. See #2229.
-				flag.Aliases = dropClashingAliases(flag.Aliases, cmd.allFlags(), flag.Name)
+				flag.Aliases = taken.dropClashingAliases(flag.Aliases, flag.Name)
 				localVersionFlag = &flag
 			} else {
 				localVersionFlag = VersionFlag
 			}
 
-			if !flagNamesInUse(cmd.allFlags(), localVersionFlag.Names()) {
+			if !taken.containsAny(localVersionFlag.Names()) {
 				cmd.appendFlag(localVersionFlag)
 				cmd.versionFlag = localVersionFlag
 				cmd.globaVersionFlagAdded = true
@@ -121,12 +130,7 @@ func (cmd *Command) setupDefaults(osArgs []string) {
 		}
 	}
 
-	if cmd.PrefixMatchCommands && cmd.SuggestCommandFunc == nil {
-		tracef("setting default SuggestCommandFunc (cmd=%[1]q)", cmd.Name)
-		cmd.SuggestCommandFunc = suggestCommand
-	}
-
-	if isRoot && cmd.EnableShellCompletion || cmd.ConfigureShellCompletionCommand != nil {
+	if completionSupported && (isRoot && cmd.EnableShellCompletion || cmd.ConfigureShellCompletionCommand != nil) {
 		name := completionCommandName
 		if cmd.ShellCompletionCommandName != "" {
 			tracef(
@@ -150,6 +154,10 @@ func (cmd *Command) setupDefaults(osArgs []string) {
 	cmd.categories = newCommandCategories()
 
 	for _, subCmd := range cmd.Commands {
+		// Like VisibleCommands, a subcommand's help leaves out the help command.
+		if !isRoot && subCmd.Name == helpName {
+			continue
+		}
 		cmd.categories.AddCommand(subCmd.Category, subCmd)
 	}
 
@@ -199,6 +207,10 @@ func (cmd *Command) setupSubcommand() {
 	cmd.categories = newCommandCategories()
 
 	for _, subCmd := range cmd.Commands {
+		// Like VisibleCommands, a subcommand's help leaves out the help command.
+		if subCmd.Name == helpName {
+			continue
+		}
 		cmd.categories.AddCommand(subCmd.Category, subCmd)
 	}
 
@@ -270,19 +282,22 @@ func (cmd *Command) ensureHelp() {
 
 		if HelpFlag != nil {
 			if !cmd.globaHelpFlagAdded {
+				taken := flagNameSet{}
+				cmd.collectHelpConflictNames(taken)
 				var localHelpFlag Flag
 				if globalHelpFlag, ok := HelpFlag.(*BoolFlag); ok {
 					flag := *globalHelpFlag
-					// Drop any alias a user flag already claims (e.g. -h
-					// for --host) so the user flag wins but --help still
-					// works, as for the version flag.
-					flag.Aliases = dropClashingAliases(flag.Aliases, cmd.allFlags(), flag.Name)
+					// Drop any alias a user flag (including an inherited
+					// persistent flag) already claims (e.g. -h for --host)
+					// so the user flag wins but --help still works, as for
+					// the version flag.
+					flag.Aliases = taken.dropClashingAliases(flag.Aliases, flag.Name)
 					localHelpFlag = &flag
 				} else {
 					localHelpFlag = HelpFlag
 				}
 
-				if !flagNamesInUse(cmd.allFlags(), localHelpFlag.Names()) {
+				if !taken.containsAny(localHelpFlag.Names()) {
 					tracef("appending HelpFlag (cmd=%[1]q)", cmd.Name)
 					cmd.appendFlag(localHelpFlag)
 					cmd.helpFlag = localHelpFlag
@@ -295,30 +310,65 @@ func (cmd *Command) ensureHelp() {
 	}
 }
 
-// dropClashingAliases removes aliases from `aliases` that are already
-// claimed by a flag in `userFlags` (either as a primary name or as one
-// of its own aliases). Aliases equal to `selfName` are kept so the
-// flag's primary name doesn't accidentally remove itself.
-func dropClashingAliases(aliases []string, userFlags []Flag, selfName string) []string {
-	if len(aliases) == 0 || len(userFlags) == 0 {
-		return aliases
+type flagNameSet map[string]struct{}
+
+func (taken flagNameSet) addFlags(flags []Flag) {
+	for _, f := range flags {
+		taken.add(f.Names())
 	}
-	taken := map[string]struct{}{}
-	for _, f := range userFlags {
-		for _, n := range f.Names() {
-			taken[n] = struct{}{}
+}
+
+func (taken flagNameSet) add(names []string) {
+	for _, name := range names {
+		taken[name] = struct{}{}
+	}
+}
+
+func (taken flagNameSet) containsAny(names []string) bool {
+	for _, name := range names {
+		if _, ok := taken[name]; ok {
+			return true
 		}
+	}
+	return false
+}
+
+// collectHelpConflictNames records the names that must not be claimed by the
+// auto-added help flag on cmd: cmd's own flags plus persistent flags inherited
+// from ancestors (excluding an ancestor's own auto-added help flag).
+func (cmd *Command) collectHelpConflictNames(taken flagNameSet) {
+	taken.addFlags(cmd.allFlags())
+	for pCmd := cmd.parent; pCmd != nil; pCmd = pCmd.parent {
+		for _, fl := range pCmd.allFlags() {
+			if fl == pCmd.helpFlag {
+				continue
+			}
+			pfl, ok := fl.(LocalFlag)
+			if !ok || pfl.IsLocal() {
+				continue
+			}
+			// If a nearer flag shadows any name, don't reserve the
+			// other aliases of this flag.
+			names := fl.Names()
+			if taken.containsAny(names) {
+				continue
+			}
+			taken.add(names)
+		}
+	}
+}
+
+// dropClashingAliases removes aliases already in use, except for the
+// flag's own primary name.
+func (taken flagNameSet) dropClashingAliases(aliases []string, selfName string) []string {
+	if len(aliases) == 0 || len(taken) == 0 {
+		return aliases
 	}
 	kept := aliases[:0:0]
 	for _, a := range aliases {
-		if a == selfName {
+		if _, clash := taken[a]; !clash || a == selfName {
 			kept = append(kept, a)
-			continue
 		}
-		if _, ok := taken[a]; ok {
-			continue
-		}
-		kept = append(kept, a)
 	}
 	return kept
 }

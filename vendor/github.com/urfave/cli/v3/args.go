@@ -134,7 +134,7 @@ func (a *ArgumentBase[T, C, VC]) Usage() string {
 // Parse parses this argument's value from s, returning the unconsumed
 // arguments and any error encountered.
 func (a *ArgumentBase[T, C, VC]) Parse(s []string) ([]string, error) {
-	tracef("calling arg%[1] parse with args %[2]", a.Name, s)
+	tracef("calling arg %[1]q parse with args %[2]q", a.Name, s)
 
 	if a.Required && len(s) == 0 {
 		return s, &errRequiredArguments{missingArguments: []string{a.Name}}
@@ -143,17 +143,17 @@ func (a *ArgumentBase[T, C, VC]) Parse(s []string) ([]string, error) {
 	var vc VC
 	var t T
 	value := vc.Create(a.Value, &t, a.Config)
-	a.value = &t
 
-	tracef("attempting arg%[1] parse", &a.Name)
+	tracef("attempting arg %[1]q parse", a.Name)
 	if len(s) > 0 {
 		if err := value.Set(s[0]); err != nil {
 			return s, fmt.Errorf("invalid value %q for argument %s: %v", s[0], a.Name, err)
 		}
-		*a.value = value.Get().(T)
-		tracef("set arg%[1] one value", a.Name, *a.value)
+		t = value.Get().(T)
+		tracef("set arg %[1]q to %[2]v", a.Name, t)
 	}
 
+	a.value = &t
 	if a.Destination != nil {
 		tracef("setting destination")
 		*a.Destination = *a.value
@@ -200,7 +200,7 @@ func (a *ArgumentsBase[T, C, VC]) Usage() string {
 	}
 
 	usageFormat := ""
-	switch a.Min {
+	switch max(a.Min, 0) { // Parse treats a negative Min as 0
 	case 0:
 		if a.Max == 1 {
 			usageFormat = "[%[1]s]"
@@ -210,7 +210,11 @@ func (a *ArgumentsBase[T, C, VC]) Usage() string {
 	case a.Max: // Min == Max
 		return strings.TrimSuffix(strings.Repeat(a.Name+" ", a.Min), " ")
 	default:
-		usageFormat = "%[1]s [%[1]s ...]"
+		required := strings.Repeat(a.Name+" ", a.Min)
+		if a.Max == a.Min+1 {
+			return required + "[" + a.Name + "]"
+		}
+		return required + "[" + a.Name + " ...]"
 	}
 	return fmt.Sprintf(usageFormat, a.Name)
 }
@@ -218,7 +222,7 @@ func (a *ArgumentsBase[T, C, VC]) Usage() string {
 // Parse parses this argument's values from s, enforcing Min/Max
 // occurrences, and returns the unconsumed arguments and any error.
 func (a *ArgumentsBase[T, C, VC]) Parse(s []string) ([]string, error) {
-	tracef("calling arg%[1] parse with args %[2]", &a.Name, s)
+	tracef("calling arg %[1]q parse with args %[2]q", a.Name, s)
 	if a.Max == 0 {
 		return s, fmt.Errorf("args %s has max 0, not parsing argument", a.Name)
 	}
@@ -230,15 +234,15 @@ func (a *ArgumentsBase[T, C, VC]) Parse(s []string) ([]string, error) {
 	var vc VC
 	var t T
 	value := vc.Create(a.Value, &t, a.Config)
-	a.values = []T{}
+	values := []T{}
 
-	tracef("attempting arg%[1] parse", &a.Name)
+	tracef("attempting arg %[1]q parse", a.Name)
 	for _, arg := range s {
 		if err := value.Set(arg); err != nil {
 			return s, fmt.Errorf("invalid value %q for argument %s: %v", arg, a.Name, err)
 		}
-		tracef("set arg%[1] one value", &a.Name, value.Get().(T))
-		a.values = append(a.values, value.Get().(T))
+		tracef("set arg %[1]q to %[2]v", a.Name, value.Get())
+		values = append(values, value.Get().(T))
 		count++
 		if count >= a.Max && a.Max > -1 {
 			break
@@ -248,6 +252,7 @@ func (a *ArgumentsBase[T, C, VC]) Parse(s []string) ([]string, error) {
 		return s, fmt.Errorf("sufficient count of arg %s not provided, given %d expected %d", a.Name, count, a.Min)
 	}
 
+	a.values = values
 	if a.Destination != nil {
 		tracef("appending destination")
 		*a.Destination = a.values // append(*a.Destination, a.values...)
@@ -286,6 +291,8 @@ type (
 	StringArg = ArgumentBase[string, StringConfig, stringValue]
 	// StringMapArgs is a positional argument that accepts a map of string key/value pairs.
 	StringMapArgs = ArgumentBase[map[string]string, StringConfig, StringMap]
+	// DurationArg is a time.Duration positional argument.
+	DurationArg = ArgumentBase[time.Duration, NoConfig, durationValue]
 	// TimestampArg is a time.Time positional argument.
 	TimestampArg = ArgumentBase[time.Time, TimestampConfig, timestampValue]
 	// UintArg is a uint positional argument.
@@ -317,6 +324,8 @@ type (
 	Int64Args = ArgumentsBase[int64, IntegerConfig, intValue[int64]]
 	// StringArgs is a positional argument that accepts one or more string values.
 	StringArgs = ArgumentsBase[string, StringConfig, stringValue]
+	// DurationArgs accepts one or more time.Duration values.
+	DurationArgs = ArgumentsBase[time.Duration, NoConfig, durationValue]
 	// TimestampArgs is a positional argument that accepts one or more time.Time values.
 	TimestampArgs = ArgumentsBase[time.Time, TimestampConfig, timestampValue]
 	// UintArgs is a positional argument that accepts one or more uint values.
@@ -495,6 +504,16 @@ func (c *Command) Uint32Args(name string) []uint32 {
 // Uint64Args returns the uint64 slice value of the positional argument with the given name.
 func (c *Command) Uint64Args(name string) []uint64 {
 	return arg[[]uint64](name, c)
+}
+
+// DurationArg returns the duration of the named positional argument.
+func (c *Command) DurationArg(name string) time.Duration {
+	return arg[time.Duration](name, c)
+}
+
+// DurationArgs returns the durations of the named positional argument.
+func (c *Command) DurationArgs(name string) []time.Duration {
+	return arg[[]time.Duration](name, c)
 }
 
 // TimestampArg returns the time.Time value of the positional argument with the given name.

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -48,7 +49,22 @@ func (i *SliceBase[T, C, VC]) setMultiValueParsingConfig(c multiValueParsingConf
 
 // Set parses the value and appends it to the list of values
 func (i *SliceBase[T, C, VC]) Set(value string) error {
+	if i.slice == nil {
+		// The zero value has no destination or element parser yet.
+		empty := NewSliceBase[T, C, VC]()
+		i.slice, i.value = empty.slice, empty.value
+	}
+
 	if s, ok := strings.CutPrefix(value, slPfx()); ok {
+		// encoding/json marshals []uint8 as a base64 string. Arrays from
+		// value sources still need the element parser below.
+		if dest, ok := any(i.slice).(*[]uint8); ok && strings.HasPrefix(strings.TrimLeft(s, " \t\r\n"), `"`) {
+			if err := json.Unmarshal([]byte(s), dest); err != nil {
+				return err
+			}
+			i.hasBeenSet = true
+			return nil
+		}
 		elems, err := serializedListElements(s)
 		if err != nil {
 			return err
@@ -66,10 +82,17 @@ func (i *SliceBase[T, C, VC]) Set(value string) error {
 			// bool is a value, decoded in T, so the flag's input config (e.g.
 			// IntegerConfig.Base) cannot re-read a decimal token in another base.
 			var elem T
-			if tok[0] != '"' && json.Unmarshal([]byte(tok), &elem) == nil {
-				parsed = append(parsed, elem)
-
-				continue
+			if tok[0] != '"' {
+				err := json.Unmarshal([]byte(tok), &elem)
+				if err == nil {
+					parsed = append(parsed, elem)
+					continue
+				}
+				// Retrying an overflowing number as text can make it fit in
+				// another base (e.g. decimal 1000 becomes 8 in base 2).
+				if kind := reflect.TypeFor[T]().Kind(); kind >= reflect.Int && kind <= reflect.Uintptr {
+					return err
+				}
 			}
 			if err := i.value.Set(listTokenText(tok)); err != nil {
 				return err
@@ -81,15 +104,8 @@ func (i *SliceBase[T, C, VC]) Set(value string) error {
 		return nil
 	}
 
-	trimSpace := true
-	// hack. How do we know if we should trim spaces?
-	// it makes sense only for string slice flags which have
-	// an option to not trim spaces. So by default we trim spaces
-	// otherwise we let the underlying value type handle it.
-	var t T
-	if reflect.TypeOf(t).Kind() == reflect.String {
-		trimSpace = false
-	}
+	// String elements handle whitespace according to StringConfig.
+	trimSpace := reflect.TypeFor[T]().Kind() != reflect.String
 
 	// Only the first successful Set replaces the defaults. Keep the new
 	// length local until every element has parsed, so a retry starts clean.
@@ -122,15 +138,16 @@ func (i *SliceBase[T, C, VC]) String() string {
 	if cv, ok := i.value.(interface{ ToString(T) string }); ok {
 		toString = cv.ToString
 	}
-	for _, s := range *i.slice {
-		defaultVals = append(defaultVals, toString(s))
+	for _, s := range i.Value() {
+		// keep an empty element visible in the list
+		defaultVals = append(defaultVals, cmp.Or(toString(s), `""`))
 	}
 	return strings.Join(defaultVals, ", ")
 }
 
 // Serialize allows SliceBase to fulfill Serializer
 func (i *SliceBase[T, C, VC]) Serialize() string {
-	jsonBytes, _ := json.Marshal(i.slice)
+	jsonBytes, _ := marshalList(i.Value())
 	return fmt.Sprintf("%s%s", slPfx(), string(jsonBytes))
 }
 
@@ -144,7 +161,7 @@ func (i *SliceBase[T, C, VC]) Value() []T {
 
 // Get returns the slice of values set by this flag
 func (i *SliceBase[T, C, VC]) Get() any {
-	return *i.slice
+	return i.Value()
 }
 
 func (i SliceBase[T, C, VC]) ToString(t []T) string {

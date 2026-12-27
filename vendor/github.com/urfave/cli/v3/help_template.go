@@ -10,9 +10,6 @@ import (
 	"text/template"
 )
 
-// templatesSupported is true unless built with the urfave_cli_no_template tag.
-const templatesSupported = true
-
 // RootCommandHelpTemplate is the text template for the Default help topic.
 // cli.go uses text/template to render templates. You can
 // render custom help text by setting this variable.
@@ -78,7 +75,7 @@ CATEGORY:
 DESCRIPTION:
    {{template "descriptionTemplate" .}}{{end}}{{if .VisibleCommands}}
 
-COMMANDS:{{template "visibleCommandTemplate" .}}{{end}}{{if .VisibleFlagCategories}}
+COMMANDS:{{template "visibleCommandCategoryTemplate" .}}{{end}}{{if .VisibleFlagCategories}}
 
 OPTIONS:{{template "visibleFlagCategoryTemplate" .}}{{else if .VisibleFlags}}
 
@@ -116,6 +113,7 @@ func DefaultPrintHelpCustom(out io.Writer, templ string, data any, customFuncs m
 		"nindent":        nindent,
 		"trim":           strings.TrimSpace,
 		"wrap":           func(input string, offset int) string { return wrap(input, offset, maxLineLength) },
+		"hangingIndent":  hangingIndent,
 		"offset":         offset,
 		"offsetCommands": offsetCommands,
 	}

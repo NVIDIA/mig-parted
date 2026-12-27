@@ -11,9 +11,6 @@ import (
 	"text/tabwriter"
 )
 
-// templatesSupported is true unless built with the urfave_cli_no_template tag.
-const templatesSupported = false
-
 // With urfave_cli_no_template tag, templates are not used, and these are
 // only used to tell which help is requested.
 const (
@@ -151,9 +148,9 @@ func (h *helpRenderer) subcommand() {
 	}
 	h.category()
 	h.description()
-	if cmds := c.VisibleCommands(); len(cmds) > 0 {
+	if len(c.VisibleCommands()) > 0 {
 		h.WriteString("\n\nCOMMANDS:")
-		h.visibleCommands(cmds)
+		h.visibleCommandCategories()
 	}
 	h.flags("OPTIONS:")
 	h.persistentFlags()
@@ -274,7 +271,7 @@ func (h *helpRenderer) flags(title string) {
 				if i > 0 {
 					h.WriteString("\n   ")
 				}
-				h.WriteString(printableValue(f))
+				h.WriteString(hangingIndent(f.String(), 6))
 			}
 		}
 	} else if flags := h.cmd.VisibleFlags(); len(flags) > 0 {

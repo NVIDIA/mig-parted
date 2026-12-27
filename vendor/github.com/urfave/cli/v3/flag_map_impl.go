@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -62,6 +63,12 @@ func (i *MapBase[T, C, VC]) setMultiValueParsingConfig(c multiValueParsingConfig
 
 // Set parses the value and appends it to the list of values
 func (i *MapBase[T, C, VC]) Set(value string) error {
+	if i.dict == nil {
+		// The zero value has no destination or element parser yet.
+		empty := NewMapBase[T, C, VC](map[string]T{})
+		i.dict, i.value = empty.dict, empty.value
+	}
+
 	if s, ok := strings.CutPrefix(value, slPfx()); ok {
 		// Deserializing assumes overwrite: decode into a temporary map so
 		// malformed input is rejected and keys absent from the serialized
@@ -113,8 +120,7 @@ func (i *MapBase[T, C, VC]) Set(value string) error {
 // String returns a readable representation of this value (for usage defaults)
 func (i *MapBase[T, C, VC]) String() string {
 	v := i.Value()
-	var t T
-	if reflect.TypeOf(t).Kind() == reflect.String {
+	if reflect.TypeFor[T]().Kind() == reflect.String {
 		return fmt.Sprintf("%v", v)
 	}
 	return fmt.Sprintf("%T{%s}", v, i.ToString(v))
@@ -136,14 +142,20 @@ func (i *MapBase[T, C, VC]) Value() map[string]T {
 
 // Get returns the mapping of values set by this flag
 func (i *MapBase[T, C, VC]) Get() any {
-	return *i.dict
+	return i.Value()
 }
 
 func (i MapBase[T, C, VC]) ToString(t map[string]T) string {
 	var defaultVals []string
 	var vc VC
+	toString := vc.ToString
+	// The element value was created with the flag's Config (e.g. IntegerConfig.Base)
+	if cv, ok := i.value.(interface{ ToString(T) string }); ok {
+		toString = cv.ToString
+	}
 	for _, k := range sortedKeys(t) {
-		defaultVals = append(defaultVals, k+i.multiValueConfig.mapKeyValueSeparator()+vc.ToString(t[k]))
+		// quote an empty value like the other string values
+		defaultVals = append(defaultVals, k+i.multiValueConfig.mapKeyValueSeparator()+cmp.Or(toString(t[k]), `""`))
 	}
 	return strings.Join(defaultVals, ", ")
 }
